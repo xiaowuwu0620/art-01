@@ -1,0 +1,324 @@
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import ReactDOM from 'react-dom/client';
+import { 
+  Plus, LayoutGrid, Search, ArrowLeft, Camera, Send, Loader2, History, 
+  Globe, Zap, Circle, Image as ImageIcon, Download, Share2, Brush, 
+  MessageSquare, Lightbulb, User, Sparkles, BookOpen, MessageCircle, PlusCircle,
+  Award, Star, Crown, Compass, PenTool, Flame, Sword, ShieldAlert, Skull, Target
+} from 'lucide-react';
+import { GoogleGenAI, Type } from "@google/genai";
+import html2canvas from 'html2canvas';
+
+/** --- STORAGE UTILS --- **/
+const ENTRIES_KEY = 'art_diary_entries';
+const STATS_KEY = 'art_diary_stats';
+
+const getEntries = () => {
+  const data = localStorage.getItem(ENTRIES_KEY);
+  return data ? JSON.parse(data) : [];
+};
+
+const getStats = () => {
+  const data = localStorage.getItem(STATS_KEY);
+  return data ? JSON.parse(data) : { streak: 0, totalEntries: 0, completedDates: [] };
+};
+
+const updateStats = (newDate: string) => {
+  const stats = getStats();
+  const dateStr = new Date(newDate).toISOString().split('T')[0];
+  
+  if (!stats.completedDates.includes(dateStr)) {
+    stats.completedDates.push(dateStr);
+    stats.totalEntries += 1;
+    
+    const sorted = [...stats.completedDates].sort((a, b) => new Date(b).getTime() - new Date(a).getTime());
+    let currentStreak = 0;
+    const today = new Date().toISOString().split('T')[0];
+    const yesterday = new Date(Date.now() - 86400000).toISOString().split('T')[0];
+    
+    if (sorted[0] === today || sorted[0] === yesterday) {
+      currentStreak = 1;
+      for (let i = 0; i < sorted.length - 1; i++) {
+        const d1 = new Date(sorted[i]);
+        const d2 = new Date(sorted[i+1]);
+        const diff = (d1.getTime() - d2.getTime()) / (1000 * 3600 * 24);
+        if (diff === 1) currentStreak++;
+        else break;
+      }
+    }
+    stats.streak = currentStreak;
+    localStorage.setItem(STATS_KEY, JSON.stringify(stats));
+  }
+};
+
+const saveEntry = (entry: any) => {
+  const entries = getEntries();
+  entries.push(entry);
+  localStorage.setItem(ENTRIES_KEY, JSON.stringify(entries));
+  updateStats(entry.date);
+};
+
+/** --- GEMINI SERVICE --- **/
+async function generateArtAnalysis(input: any) {
+  const ai = new GoogleGenAI({ apiKey: process.env.API_KEY || '' });
+  const prompt = `
+    As an expert art historian and educator (the "Art Learning Second Brain"), analyze the following artwork to create a closed-loop learning experience for a self-learner.
+    Artwork: ${input.name} by ${input.artist} (${input.era})
+    Aesthetic Observations: ${input.learningPoints}
+    Self-Learning Feedback: ${input.selfFeedback}
+    Structure response into JSON.
+  `;
+  const parts: any[] = [{ text: prompt }];
+  if (input.image && input.image.includes(';base64,')) {
+    const [header, data] = input.image.split(';base64,');
+    parts.push({ inlineData: { mimeType: header.split(':')[1], data } });
+  }
+
+  const response = await ai.models.generateContent({
+    model: 'gemini-3-flash-preview',
+    contents: { parts },
+    config: {
+      responseMimeType: "application/json",
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          card: { type: Type.OBJECT, properties: { keywords: { type: Type.ARRAY, items: { type: Type.STRING } }, summary: { type: Type.STRING }, coreQuestion: { type: Type.STRING } }, required: ["keywords", "summary", "coreQuestion"] },
+          feelings: { type: Type.OBJECT, properties: { emotion: { type: Type.STRING }, visualCauses: { type: Type.STRING }, descriptionSentences: { type: Type.ARRAY, items: { type: Type.STRING } } }, required: ["emotion", "visualCauses", "descriptionSentences"] },
+          breakdown: { type: Type.OBJECT, properties: { composition: { type: Type.STRING }, color: { type: Type.STRING }, light: { type: Type.STRING }, texture: { type: Type.STRING }, symbolism: { type: Type.STRING } }, required: ["composition", "color", "light", "texture", "symbolism"] },
+          external: { type: Type.OBJECT, properties: { commonCritique: { type: Type.STRING }, scholarlyViewpoints: { type: Type.ARRAY, items: { type: Type.STRING } }, searchKeywords: { type: Type.ARRAY, items: { type: Type.STRING } } }, required: ["commonCritique", "scholarlyViewpoints", "searchKeywords"] },
+          impact: { type: Type.OBJECT, properties: { reusablePrinciple: { type: Type.STRING }, touchingDetails: { type: Type.STRING }, borrowPoints: { type: Type.ARRAY, items: { type: Type.STRING } } }, required: ["reusablePrinciple", "touchingDetails", "borrowPoints"] },
+          context: { type: Type.OBJECT, properties: { trivia: { type: Type.STRING }, contextImpact: { type: Type.STRING } }, required: ["trivia", "contextImpact"] },
+          exercises: { type: Type.OBJECT, properties: { colorTransfer: { type: Type.STRING }, compTransfer: { type: Type.STRING }, tenMinExercise: { type: Type.STRING } }, required: ["colorTransfer", "compTransfer", "tenMinExercise"] },
+        },
+        required: ["card", "feelings", "breakdown", "external", "impact", "context", "exercises"]
+      }
+    }
+  });
+  return JSON.parse(response.text || '{}');
+}
+
+/** --- COMPONENTS --- **/
+const WavyDotGrid: React.FC<{ color: string }> = ({ color }) => {
+  const dots = useMemo(() => {
+    const cols = 25, rows = 18;
+    return Array.from({ length: cols * rows }).map((_, i) => ({
+      id: i,
+      delay: `${(Math.sin((i % cols) * 0.3) + Math.cos(Math.floor(i / cols) * 0.3)) * 2.5}s`
+    }));
+  }, []);
+  return (
+    <div className="wavy-grid-container" style={{ color }}>
+      {dots.map(dot => <div key={dot.id} className="wavy-dot" style={{ animationDelay: dot.delay }} />)}
+    </div>
+  );
+};
+
+const BadgeGrid: React.FC<{ stats: any }> = ({ stats }) => {
+  const badges = [
+    { name: '视觉收割机', enName: 'VISUAL HARVESTER', requirement: 7, icon: <Flame className="w-10 h-10" />, color: 'bg-orange-50 text-orange-600 border-orange-100' },
+    { name: '艺术掠夺家', enName: 'ART PLUNDERER', requirement: 10, icon: <Sword className="w-10 h-10" />, color: 'bg-red-50 text-red-600 border-red-100' },
+    { name: '色彩暴君', enName: 'COLOR TYRANT', requirement: 15, icon: <Target className="w-10 h-10" />, color: 'bg-amber-50 text-amber-600 border-amber-100' },
+    { name: '黄金比例主宰', enName: 'GOLDEN RATIO MASTER', requirement: 30, icon: <ShieldAlert className="w-10 h-10" />, color: 'bg-indigo-50 text-indigo-600 border-indigo-100' },
+    { name: '馆藏吞噬者', enName: 'COLLECTION DEVOURER', requirement: 60, icon: <Skull className="w-10 h-10" />, color: 'bg-purple-50 text-purple-600 border-purple-100' },
+    { name: '审美神格化', enName: 'AESTHETIC APOTHEOSIS', requirement: 100, icon: <Crown className="w-10 h-10" />, color: 'bg-rose-50 text-rose-600 border-rose-100' },
+  ];
+  return (
+    <div className="flex gap-10 overflow-x-auto pb-16 pt-8 no-scrollbar px-10">
+      {badges.map(badge => {
+        const isUnlocked = stats.totalEntries >= badge.requirement;
+        return (
+          <div key={badge.name} className={`flex-shrink-0 flex flex-col items-center justify-between p-10 rounded-[4.5rem] w-64 aspect-[4/6] border-2 transition-all duration-1000 relative group overflow-hidden ${isUnlocked ? `bg-white ${badge.color} shadow-2xl -translate-y-4` : 'bg-white/40 border-dashed border-gray-200 opacity-30 grayscale'}`}>
+            <div className={`p-8 rounded-[3rem] z-10 transition-all duration-700 ${isUnlocked ? 'bg-white shadow-2xl group-hover:scale-110 group-hover:rotate-12' : 'bg-gray-100'}`}>{badge.icon}</div>
+            <div className="text-center z-10">
+              <span className={`text-xl font-black tracking-tighter block mb-2 ${isUnlocked ? 'text-gray-900' : 'text-gray-400'}`}>{badge.name}</span>
+              <span className="text-[10px] font-black text-gray-400 uppercase tracking-[0.4em] block mb-5">{badge.enName}</span>
+              <p className="text-[12px] font-black uppercase tracking-[0.5em] opacity-80">{isUnlocked ? 'UNLOCKED' : `${stats.totalEntries}/${badge.requirement}`}</p>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+};
+
+const DiaryEntry: React.FC<{ entry: any; onClose: () => void }> = ({ entry, onClose }) => {
+  const exportRef = useRef<HTMLDivElement>(null);
+
+  const handleExport = async () => {
+    if (!exportRef.current) return;
+    const canvas = await html2canvas(exportRef.current, { scale: 2, useCORS: true, backgroundColor: '#f9f8f6' });
+    const link = document.createElement('a');
+    link.download = `Museum_Diary_${entry.input.name}.png`;
+    link.href = canvas.toDataURL('image/png');
+    link.click();
+  };
+
+  return (
+    <div className="fixed inset-0 bg-black/98 backdrop-blur-3xl z-50 flex items-center justify-center p-0 md:p-12 overflow-y-auto">
+      <div className="bg-[#f9f8f6] w-full max-w-5xl min-h-screen md:min-h-0 md:rounded-[5rem] overflow-hidden shadow-2xl relative">
+        <div ref={exportRef} className="pb-40">
+          <div className="relative h-[80vh] bg-black overflow-hidden flex items-center justify-center">
+            {entry.input.image && <img src={entry.input.image} className="w-full h-full object-contain" />}
+            <div className="absolute inset-0 bg-gradient-to-t from-[#f9f8f6] via-transparent to-transparent z-10" />
+            <button onClick={onClose} className="absolute top-12 right-12 w-16 h-16 bg-white/10 backdrop-blur-md text-white rounded-full flex items-center justify-center z-30"><span className="text-4xl">×</span></button>
+          </div>
+          <div className="px-10 md:px-24 -mt-24 relative z-20">
+            <div className="mb-24">
+              <h1 className="font-serif text-6xl md:text-8xl text-gray-900 mb-6 tracking-tighter">{entry.input.name}</h1>
+              <p className="text-2xl font-serif italic text-gray-500">{entry.input.artist}, {entry.input.era}</p>
+            </div>
+            <section className="bg-white p-12 rounded-[4rem] border-2 border-bright-yellow shadow-xl">
+              <div className="grid md:grid-cols-2 gap-12">
+                <div><span className="text-[9px] font-black text-gray-400 uppercase tracking-[0.3em]">审美观察</span><p className="text-lg text-gray-700 leading-relaxed font-medium bg-gray-50 p-6 rounded-3xl">{entry.input.learningPoints}</p></div>
+                <div><span className="text-[9px] font-black text-bright-yellow uppercase tracking-[0.3em]">自学反馈</span><p className="text-lg text-gray-800 leading-relaxed font-serif italic bg-yellow-50/20 p-6 rounded-3xl">{entry.input.selfFeedback}</p></div>
+              </div>
+            </section>
+            {entry.input.practiceImage && <div className="mt-20"><img src={entry.input.practiceImage} className="w-full h-auto rounded-[3rem] shadow-2xl" /></div>}
+            <div className="grid md:grid-cols-3 gap-8 mt-20">
+              <div className="p-10 bg-[#0f0f0f] text-white rounded-[4rem]"><h3 className="text-2xl font-serif font-bold mb-4">今日练习</h3><p className="text-gray-400">{entry.analysis?.exercises?.tenMinExercise}</p></div>
+              <div className="md:col-span-2 bg-white p-12 rounded-[4rem] border border-white shadow-xl"><h3 className="text-[10px] font-black text-gray-400 uppercase tracking-[0.4em] mb-6">大脑解码</h3><p className="text-4xl font-serif leading-snug text-gray-900 italic">“{entry.analysis?.card?.summary}”</p></div>
+            </div>
+          </div>
+        </div>
+        <div className="fixed bottom-12 left-1/2 -translate-x-1/2 flex gap-8 z-50">
+          <button onClick={handleExport} className="px-10 py-5 bg-white text-black rounded-full text-[11px] font-black uppercase tracking-[0.4em] shadow-2xl flex items-center gap-4"><Download className="w-5 h-5" /> SAVE POSTER</button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/** --- APP --- **/
+const App = () => {
+  const [view, setView] = useState('home');
+  const [entries, setEntries] = useState<any[]>([]);
+  const [stats, setStats] = useState({ streak: 0, totalEntries: 0, completedDates: [] });
+  const [selectedEntry, setSelectedEntry] = useState<any>(null);
+  const [loading, setLoading] = useState(false);
+  const [formData, setFormData] = useState({ name: '', artist: '', era: '', source: '', learningPoints: '', selfFeedback: '', focusAreas: [], comments: [] });
+  const [imagePreview, setImagePreview] = useState<string | null>(null);
+  const [practicePreview, setPracticePreview] = useState<string | null>(null);
+
+  useEffect(() => {
+    setEntries(getEntries());
+    setStats(getStats());
+  }, []);
+
+  const handleImageChange = (e: any, field: string) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        const result = reader.result as string;
+        if (field === 'image') { setImagePreview(result); setFormData(p => ({ ...p, image: result } as any)); }
+        else { setPracticePreview(result); setFormData(p => ({ ...p, practiceImage: result } as any)); }
+      };
+      reader.readAsDataURL(file);
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoading(true);
+    try {
+      const analysis = await generateArtAnalysis(formData);
+      const entry = { id: crypto.randomUUID(), date: new Date().toISOString(), input: { ...formData }, analysis };
+      saveEntry(entry);
+      setEntries(p => [entry, ...p]);
+      setStats(getStats());
+      setSelectedEntry(entry);
+      setView('home');
+      setFormData({ name: '', artist: '', era: '', source: '', learningPoints: '', selfFeedback: '', focusAreas: [], comments: [] });
+      setImagePreview(null); setPracticePreview(null);
+    } catch (err) { alert("Analysis failed."); }
+    setLoading(false);
+  };
+
+  const SplitTextChar: React.FC<{ char: string }> = ({ char }) => (
+    <span className="split-char"><span className="char-part top">{char}</span><span className="char-part bottom">{char}</span></span>
+  );
+
+  return (
+    <div className="min-h-screen pb-40">
+      <header className="px-8 pt-16 pb-12 max-w-7xl mx-auto">
+        <div className="flex flex-col md:flex-row md:justify-between md:items-end gap-6">
+          <div className="max-w-4xl">
+            <h1 className="text-7xl md:text-8xl font-serif font-black tracking-tighter mb-4 flex items-baseline relative title-group">
+              {['缪','斯','的','日','常'].map((c, i) => <SplitTextChar key={i} char={c} />)}
+              <span className="text-2xl md:text-3xl font-light text-gray-300 italic ml-6 font-sans">/ The Muse's Daily</span>
+            </h1>
+          </div>
+        </div>
+      </header>
+
+      <main className="px-8 space-y-20 max-w-7xl mx-auto">
+        {view === 'home' && (
+          <>
+            <section className="grid grid-cols-1 md:grid-cols-2 gap-10">
+              <div className="bg-[#0f0f0f] text-white p-12 rounded-[4rem] shadow-2xl relative overflow-hidden group">
+                <WavyDotGrid color="#facb03" />
+                <div className="relative z-10"><Zap className="w-5 h-5 text-bright-yellow mb-4" /><span className="text-[10rem] font-serif font-black text-bright-yellow leading-none">{stats.streak}</span><p className="text-xl font-light text-gray-500 italic">days journey</p></div>
+              </div>
+              <div className="bg-white text-gray-900 p-12 rounded-[4rem] border relative overflow-hidden group">
+                <WavyDotGrid color="#1a1a1a" />
+                <div className="relative z-10"><Circle className="w-5 h-5 text-gray-900 mb-4" /><span className="text-[10rem] font-serif font-black text-gray-900 leading-none">{stats.totalEntries}</span><p className="text-xl font-light text-gray-400 italic">masterpieces</p></div>
+              </div>
+            </section>
+            <BadgeGrid stats={stats} />
+            <section className="grid grid-cols-1 md:grid-cols-2 gap-10">
+              {entries.slice(0, 4).map(e => (
+                <div key={e.id} onClick={() => setSelectedEntry(e)} className="group relative bg-white rounded-[4rem] overflow-hidden shadow-xl border cursor-pointer hover:-translate-y-2 transition-transform">
+                  <div className="aspect-[4/3] overflow-hidden">{(e.input as any).image && <img src={(e.input as any).image} className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-[3s]" />}</div>
+                  <div className="p-10"><h4 className="font-serif text-3xl mb-2">{(e.input as any).name}</h4><p className="text-lg text-gray-400 italic">{(e.input as any).artist}</p></div>
+                </div>
+              ))}
+            </section>
+          </>
+        )}
+        {view === 'form' && (
+          <div className="max-w-2xl mx-auto">
+            <h2 className="text-6xl font-serif font-black mb-16">捕捉审美瞬间</h2>
+            <form onSubmit={handleSubmit} className="space-y-12 pb-32">
+              <div className="aspect-video bg-white rounded-[4rem] border-4 border-dashed border-gray-100 flex items-center justify-center cursor-pointer overflow-hidden relative" onClick={() => document.getElementById('f-up')?.click()}>
+                {imagePreview ? <img src={imagePreview} className="absolute inset-0 w-full h-full object-cover" /> : <div className="text-center"><Camera className="w-12 h-12 mx-auto mb-4" /><span className="text-[10px] font-black uppercase tracking-widest">IMPORT IMAGE</span></div>}
+                <input type="file" id="f-up" className="hidden" accept="image/*" onChange={e => handleImageChange(e, 'image')} />
+              </div>
+              <input type="text" placeholder="Title" className="w-full p-8 bg-white rounded-[3rem] border border-white shadow-xl text-2xl font-serif" value={formData.name} onChange={e => setFormData({ ...formData, name: e.target.value })} required />
+              <input type="text" placeholder="Artist" className="w-full p-8 bg-white rounded-[3rem] border border-white shadow-xl" value={formData.artist} onChange={e => setFormData({ ...formData, artist: e.target.value })} required />
+              <textarea placeholder="Observations" className="w-full h-40 p-8 bg-white rounded-[3rem] border border-gray-100 shadow-xl resize-none" value={formData.selfFeedback} onChange={e => setFormData({ ...formData, selfFeedback: e.target.value })} />
+              <button type="submit" disabled={loading} className="w-full bg-black text-bright-yellow py-10 rounded-[4rem] shadow-2xl font-black text-xl uppercase tracking-widest flex items-center justify-center">{loading ? <Loader2 className="animate-spin" /> : '入库收藏馆'}</button>
+            </form>
+          </div>
+        )}
+        {view === 'history' && (
+          <div className="max-w-5xl mx-auto">
+            <h2 className="text-7xl font-serif font-black mb-16 tracking-tighter">历史馆藏</h2>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
+              {entries.map(entry => (
+                <div key={entry.id} onClick={() => setSelectedEntry(entry)} className="bg-white rounded-[3rem] overflow-hidden shadow-xl border flex h-48 cursor-pointer group hover:scale-[1.02] transition-transform">
+                   <div className="w-2/5 h-full overflow-hidden relative">
+                    {(entry.input as any).image ? ( <img src={(entry.input as any).image} className="w-full h-full object-cover group-hover:scale-125 transition-all" /> ) : ( <div className="w-full h-full bg-gray-50 flex items-center justify-center font-serif text-3xl italic">Art</div> )}
+                   </div>
+                   <div className="p-10 flex flex-col justify-center flex-1">
+                      <span className="text-[10px] text-gray-400 font-black uppercase tracking-[0.3em] mb-4">{new Date(entry.date).toLocaleDateString()}</span>
+                      <h4 className="font-serif text-3xl text-gray-900 line-clamp-1">{(entry.input as any).name}</h4>
+                      <p className="text-base text-gray-500 italic mt-1">{(entry.input as any).artist}</p>
+                   </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </main>
+      <nav className="fixed bottom-12 left-1/2 -translate-x-1/2 w-[92%] max-w-lg bg-white/80 backdrop-blur-3xl border p-6 rounded-[4rem] shadow-2xl flex justify-around items-center z-40">
+        <button onClick={() => setView('home')} className="flex flex-col items-center gap-1"><LayoutGrid /><span className="text-[8px] font-black uppercase">GALLERY</span></button>
+        <button onClick={() => setView('form')} className="w-20 h-20 -mt-20 bg-black text-bright-yellow rounded-full flex items-center justify-center shadow-2xl"><Plus className="w-10 h-10" /></button>
+        <button onClick={() => setView('history')} className="flex flex-col items-center gap-1"><History /><span className="text-[8px] font-black uppercase">RECORDS</span></button>
+      </nav>
+      {selectedEntry && <DiaryEntry entry={selectedEntry} onClose={() => setSelectedEntry(null)} />}
+    </div>
+  );
+};
+
+const root = ReactDOM.createRoot(document.getElementById('root') as HTMLElement);
+root.render(<App />);
